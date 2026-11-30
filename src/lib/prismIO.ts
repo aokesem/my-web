@@ -1068,30 +1068,139 @@ export async function importLanguageFromZip(zip: JSZip, basePath: string = '') {
 // ============================================================
 
 /**
+ * 将主题聚合矩阵写入 topics/ 归档目录（JSON + 离线可读 Markdown）
+ */
+function writeTopicsBackup(
+    folder: JSZip,
+    topics: any[],
+    topicLinks: any[],
+    courses: any[],
+    projects: any[],
+    languages: any[],
+    now: Date
+) {
+    const courseNameById = new Map<string, string>(courses.map((c: any) => [c.id, c.name || '未命名课程']));
+    const projectNameById = new Map<string, string>(projects.map((p: any) => [p.id, p.name || '未命名项目']));
+    const languageNameById = new Map<string, string>(languages.map((l: any) => [l.id, l.name || '未命名工具']));
+
+    const resolveItemName = (itemType: string, itemId: string): string => {
+        if (itemType === 'course') return courseNameById.get(itemId) ?? `(已删除课程: ${itemId})`;
+        if (itemType === 'project') return projectNameById.get(itemId) ?? `(已删除项目: ${itemId})`;
+        if (itemType === 'language') return languageNameById.get(itemId) ?? `(已删除语言/工具: ${itemId})`;
+        return itemId;
+    };
+
+    const resolvedTopics = topics.map((topic: any) => {
+        const linksForTopic = topicLinks.filter((l: any) => l.topic_id === topic.id);
+        const byType = (type: 'course' | 'project' | 'language') =>
+            linksForTopic
+                .filter((l: any) => l.item_type === type)
+                .map((l: any) => ({
+                    link_id: l.id,
+                    item_id: l.item_id,
+                    name: resolveItemName(type, l.item_id),
+                    sort_order: l.sort_order ?? 0,
+                }));
+
+        return {
+            id: topic.id,
+            name: topic.name,
+            sort_order: topic.sort_order ?? 0,
+            courses: byType('course'),
+            projects: byType('project'),
+            languages: byType('language'),
+        };
+    });
+
+    folder.file(
+        'topics.json',
+        JSON.stringify(
+            {
+                type: 'prism_topics_backup',
+                version: '1.0',
+                export_date: now.toISOString(),
+                stats: {
+                    topics_count: topics.length,
+                    links_count: topicLinks.length,
+                },
+                topics,
+                links: topicLinks,
+                resolved: resolvedTopics,
+            },
+            null,
+            2
+        )
+    );
+
+    let readme = `# 认知棱镜 · 主题聚合矩阵 (Topics)\n\n`;
+    readme += `*导出时间：${now.toLocaleString('zh-CN')} | 主题数：${topics.length} | 关联条目数：${topicLinks.length}*\n\n`;
+
+    if (resolvedTopics.length === 0) {
+        readme += `*暂无主题聚合页*\n`;
+    } else {
+        resolvedTopics.forEach((topic, idx) => {
+            readme += `## ${String(idx + 1).padStart(2, '0')}. ${topic.name}\n\n`;
+
+            const sections = [
+                { label: '课程笔记 (Courses)', items: topic.courses },
+                { label: '论文项目 (Projects)', items: topic.projects },
+                { label: '语言与工具 (Codebase)', items: topic.languages },
+            ];
+
+            for (const sec of sections) {
+                readme += `### ${sec.label}\n`;
+                if (sec.items.length === 0) {
+                    readme += `- *暂无*\n`;
+                } else {
+                    sec.items.forEach((item) => {
+                        readme += `- ${item.name}\n`;
+                    });
+                }
+                readme += `\n`;
+            }
+        });
+    }
+
+    folder.file('README.md', readme);
+}
+
+/**
  * 认知棱镜全库一键总导出
- * 涵盖论文库、课程笔记、语言与工具三大体系
+ * 涵盖论文库、课程笔记、语言与工具三大体系及主题聚合矩阵
  */
 export async function exportEntirePrismToZip(onProgress?: (status: string) => void) {
     onProgress?.("正在加载全库数据清单...");
 
-    // 1. 并行拉取三大模块的主列表
+    // 1. 并行拉取三大模块及主题聚合矩阵数据
     const [
         { data: papers, error: pError },
         { data: courses, error: cError },
-        { data: languages, error: lError }
+        { data: languages, error: lError },
+        { data: projects, error: projError },
+        { data: topics, error: tError },
+        { data: topicLinks, error: tlError },
     ] = await Promise.all([
         supabase.from("prism_papers").select("*").order("year", { ascending: false }),
         supabase.from("prism_courses").select("*").order("sort_order"),
-        supabase.from("prism_codebase_languages").select("*").order("sort_order")
+        supabase.from("prism_codebase_languages").select("*").order("sort_order"),
+        supabase.from("prism_projects").select("id, name, sort_order").order("sort_order"),
+        supabase.from("prism_topics").select("*").order("sort_order", { ascending: true }).order("created_at", { ascending: true }),
+        supabase.from("prism_topic_links").select("*").order("sort_order", { ascending: true }).order("created_at", { ascending: true }),
     ]);
 
     if (pError) throw pError;
     if (cError) throw cError;
     if (lError) throw lError;
+    if (projError) throw projError;
+    if (tError) throw tError;
+    if (tlError) throw tlError;
 
     const allPapers = papers || [];
     const allCourses = courses || [];
     const allLanguages = languages || [];
+    const allProjects = projects || [];
+    const allTopics = topics || [];
+    const allTopicLinks = topicLinks || [];
 
     const zip = new JSZip();
     const now = new Date();
@@ -1100,12 +1209,14 @@ export async function exportEntirePrismToZip(onProgress?: (status: string) => vo
     // 2. 全局 manifest.json
     const manifest = {
         type: "prism_complete_archive",
-        version: "1.0",
+        version: "1.1",
         export_date: now.toISOString(),
         stats: {
             papers_count: allPapers.length,
             courses_count: allCourses.length,
-            languages_count: allLanguages.length
+            languages_count: allLanguages.length,
+            topics_count: allTopics.length,
+            topic_links_count: allTopicLinks.length,
         }
     };
     zip.file("manifest.json", JSON.stringify(manifest, null, 2));
@@ -1141,26 +1252,35 @@ export async function exportEntirePrismToZip(onProgress?: (status: string) => vo
         }
     }
 
-    // 6. 生成认知棱镜全局总导览 README.md
+    // 6. 导出主题聚合矩阵
+    onProgress?.(`正在打包主题聚合矩阵 (${allTopics.length} 个主题)...`);
+    const topicsFolder = zip.folder("topics");
+    if (topicsFolder) {
+        writeTopicsBackup(topicsFolder, allTopics, allTopicLinks, allCourses, allProjects, allLanguages, now);
+    }
+
+    // 7. 生成认知棱镜全局总导览 README.md
     onProgress?.("正在生成全景知识总导览...");
     let rootReadme = `# 认知棱镜 (Cognitive Prism) 全库知识总备\n\n`;
-    rootReadme += `> 思想迸发，光芒始生。涵盖论文深度体系、系统性课程笔记与极致结构化的语言工具手册。\n\n`;
-    rootReadme += `*归档时间：${now.toLocaleString('zh-CN')} | 归档规范：v1.0*\n\n`;
+    rootReadme += `> 思想迸发，光芒始生。涵盖论文深度体系、系统性课程笔记、极致结构化的语言工具手册与跨模块主题聚合矩阵。\n\n`;
+    rootReadme += `*归档时间：${now.toLocaleString('zh-CN')} | 归档规范：v1.1*\n\n`;
     rootReadme += `## 模块知识资产概览\n\n`;
     rootReadme += `| 模块名称 | 收录统计 | 存储目录 | 说明 |\n`;
     rootReadme += `|---|---|---|---|\n`;
     rootReadme += `| **论文库 (Papers)** | ${allPapers.length} 篇论文 | [./papers/](./papers/) | 深度阅读笔记、核心贡献与论文配图 |\n`;
     rootReadme += `| **课程笔记 (Courses)** | ${allCourses.length} 门系统课程 | [./courses/](./courses/) | 章节拆解、独立 Markdown 与 LaTeX 公式推导 |\n`;
-    rootReadme += `| **语言与工具 (Codebase)** | ${allLanguages.length} 门语言/工具 | [./codebase/](./codebase/) | 深度多级树状速查手册与原生代码片段 |\n\n`;
+    rootReadme += `| **语言与工具 (Codebase)** | ${allLanguages.length} 门语言/工具 | [./codebase/](./codebase/) | 深度多级树状速查手册与原生代码片段 |\n`;
+    rootReadme += `| **主题聚合 (Topics)** | ${allTopics.length} 个主题 (${allTopicLinks.length} 项关联) | [./topics/](./topics/) | 跨三大模块的一级主题索引矩阵 |\n\n`;
 
     rootReadme += `## 目录结构指引\n\n`;
     rootReadme += `1. **[papers/](./papers/)**：每篇论文独立文件夹，内含结构化 \`paper.json\` 及可离线阅读的 \`reading_note.md\`。\n`;
     rootReadme += `2. **[courses/](./courses/)**：每门课程含总导览 \`README.md\`，其下的 \`markdown/\` 目录包含各章笔记，\`chapters/\` 包含数据备份。\n`;
     rootReadme += `3. **[codebase/](./codebase/)**：每门语言工具含树状 \`README.md\` 大纲，其下的 \`markdown/\` 目录按多级目录分类存储手记。\n`;
+    rootReadme += `4. **[topics/](./topics/)**：含结构化 \`topics.json\`（原始表记录及解析后名称）与离线总览 \`README.md\`。\n`;
 
     zip.file("README.md", rootReadme);
 
-    // 7. 生成压缩包并触发下载
+    // 8. 生成压缩包并触发下载
     onProgress?.("正在生成压缩包并启动下载...");
     const content = await zip.generateAsync({ type: "blob" });
     const url = URL.createObjectURL(content);

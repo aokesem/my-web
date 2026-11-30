@@ -13,6 +13,7 @@ import {
     ChevronRight,
     FileCode,
     FileText,
+    GripVertical,
     Loader2,
     Pencil,
     Plus,
@@ -20,6 +21,23 @@ import {
     Trash2,
     X,
 } from 'lucide-react';
+import {
+    DndContext,
+    closestCenter,
+    PointerSensor,
+    KeyboardSensor,
+    useSensor,
+    useSensors,
+    type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+    arrayMove,
+    SortableContext,
+    sortableKeyboardCoordinates,
+    verticalListSortingStrategy,
+    useSortable,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import { toast } from 'sonner';
 import { SafeDeleteDialog } from '@/components/ui/safe-delete-dialog';
 import type { PrismTopicItemType, PrismTopicLink } from '../types';
@@ -27,6 +45,7 @@ import {
     addPrismTopicLink,
     createPrismTopic,
     removePrismTopicLink,
+    reorderPrismTopicLinks,
     swapPrismTopicOrder,
     updatePrismTopic,
     usePrismTopicMatrix,
@@ -80,6 +99,105 @@ const CARD_THEMES: Record<PrismTopicItemType, ColumnTheme> = {
         pickerActive: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     },
 };
+
+interface SortableUnitCardProps {
+    link: PrismTopicLink;
+    entity: ColumnEntity;
+    theme: ColumnTheme;
+    isEditMode: boolean;
+    isBusy: boolean;
+    onNavigate: () => void;
+    onRemove: () => void;
+}
+
+function SortableUnitCard({
+    link,
+    entity,
+    theme,
+    isEditMode,
+    isBusy,
+    onNavigate,
+    onRemove,
+}: SortableUnitCardProps) {
+    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+        id: link.id,
+        disabled: !isEditMode,
+    });
+
+    const style: React.CSSProperties = {
+        transform: CSS.Transform.toString(transform),
+        transition,
+    };
+
+    if (!isEditMode) {
+        return (
+            <div ref={setNodeRef} style={style} className="relative group/pill">
+                <Link
+                    href={entity.href}
+                    onClick={onNavigate}
+                    className={`flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-white/90 border border-white shadow-[0_1px_4px_rgba(0,0,0,0.03)] transition-all duration-200 ${theme.pillHover}`}
+                >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${theme.dot}`} />
+                        <div className="min-w-0">
+                            <div className="text-[13px] font-medium text-stone-700 group-hover/pill:text-stone-900 truncate">
+                                {entity.name}
+                            </div>
+                            {entity.sublabel && (
+                                <div className="text-[10px] font-mono text-stone-400 truncate">
+                                    {entity.sublabel}
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                    <ArrowUpRight
+                        size={12}
+                        className="shrink-0 text-stone-300 group-hover/pill:text-stone-700 transition-opacity"
+                    />
+                </Link>
+            </div>
+        );
+    }
+
+    return (
+        <div
+            ref={setNodeRef}
+            style={style}
+            {...attributes}
+            {...listeners}
+            className={`relative flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-white/95 border shadow-[0_1px_4px_rgba(0,0,0,0.03)] select-none cursor-grab active:cursor-grabbing touch-none ${
+                isDragging
+                    ? 'z-20 opacity-90 border-stone-300 shadow-[0_10px_28px_rgba(28,25,23,0.14)]'
+                    : 'border-stone-200/70 hover:border-stone-300'
+            }`}
+        >
+            <div className="flex items-center gap-2 min-w-0">
+                <GripVertical size={13} className="text-stone-300 shrink-0" />
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${theme.dot}`} />
+                <div className="min-w-0">
+                    <div className="text-[13px] font-medium text-stone-700 truncate">
+                        {entity.name}
+                    </div>
+                    {entity.sublabel && (
+                        <div className="text-[10px] font-mono text-stone-400 truncate">
+                            {entity.sublabel}
+                        </div>
+                    )}
+                </div>
+            </div>
+            <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={onRemove}
+                disabled={isBusy}
+                className="p-1 rounded-full text-stone-400 hover:text-rose-500 hover:bg-rose-50 transition-colors shrink-0"
+                title="从此主题移除"
+            >
+                <X size={12} />
+            </button>
+        </div>
+    );
+}
 
 export default function TopicMatrixModal({ open, onClose, isAdmin }: TopicMatrixModalProps) {
     const { data, isLoading, isError, mutate } = usePrismTopicMatrix(open);
@@ -369,6 +487,49 @@ export default function TopicMatrixModal({ open, onClose, isAdmin }: TopicMatrix
             toast.error('移出失败: ' + (err?.message || '未知错误'));
         } finally {
             setBusyLinkKey(null);
+        }
+    };
+
+    const sensors = useSensors(
+        useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+        useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+    );
+
+    const handleReorderColumnLinks = async (type: PrismTopicItemType, event: DragEndEvent) => {
+        const { active, over } = event;
+        if (!over || active.id === over.id) return;
+
+        const targetCol = columns.find((c) => c.type === type);
+        if (!targetCol) return;
+
+        const currentIds = targetCol.linkedEntries.map((entry) => entry.link.id);
+        const oldIndex = currentIds.indexOf(String(active.id));
+        const newIndex = currentIds.indexOf(String(over.id));
+        if (oldIndex === -1 || newIndex === -1) return;
+
+        const orderedIds = arrayMove(currentIds, oldIndex, newIndex);
+        const orderMap = new Map<string, number>(orderedIds.map((id, idx) => [id, idx]));
+
+        await mutate(
+            (prev) => {
+                if (!prev) return prev;
+                const nextLinks = prev.links
+                    .map((l) => (orderMap.has(l.id) ? { ...l, sort_order: orderMap.get(l.id)! } : l))
+                    .sort(
+                        (a, b) =>
+                            a.sort_order - b.sort_order ||
+                            (a.created_at || '').localeCompare(b.created_at || '')
+                    );
+                return { ...prev, links: nextLinks };
+            },
+            { revalidate: false }
+        );
+
+        try {
+            await reorderPrismTopicLinks(orderedIds);
+        } catch (err: any) {
+            toast.error('排序保存失败: ' + (err?.message || '未知错误'));
+            await mutate();
         }
     };
 
@@ -783,46 +944,29 @@ export default function TopicMatrixModal({ open, onClose, isAdmin }: TopicMatrix
                                                                     暂未收录
                                                                 </div>
                                                             ) : (
-                                                                col.linkedEntries.map(({ link, entity }) => (
-                                                                    <div key={link.id} className="relative group/pill">
-                                                                        <Link
-                                                                            href={entity.href}
-                                                                            onClick={onClose}
-                                                                            className={`flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-white/90 border border-white shadow-[0_1px_4px_rgba(0,0,0,0.03)] transition-all duration-200 ${col.theme.pillHover}`}
-                                                                        >
-                                                                            <div className="flex items-center gap-2.5 min-w-0">
-                                                                                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${col.theme.dot}`} />
-                                                                                <div className="min-w-0">
-                                                                                    <div className="text-[13px] font-medium text-stone-700 group-hover/pill:text-stone-900 truncate">
-                                                                                        {entity.name}
-                                                                                    </div>
-                                                                                    {entity.sublabel && (
-                                                                                        <div className="text-[10px] font-mono text-stone-400 truncate">
-                                                                                            {entity.sublabel}
-                                                                                        </div>
-                                                                                    )}
-                                                                                </div>
-                                                                            </div>
-                                                                            <ArrowUpRight
-                                                                                size={12}
-                                                                                className={`shrink-0 text-stone-300 group-hover/pill:text-stone-700 transition-opacity ${
-                                                                                    isAdmin && isEditMode ? 'opacity-0' : ''
-                                                                                }`}
+                                                                <DndContext
+                                                                    sensors={sensors}
+                                                                    collisionDetection={closestCenter}
+                                                                    onDragEnd={(event) => handleReorderColumnLinks(col.type, event)}
+                                                                >
+                                                                    <SortableContext
+                                                                        items={col.linkedEntries.map((e) => e.link.id)}
+                                                                        strategy={verticalListSortingStrategy}
+                                                                    >
+                                                                        {col.linkedEntries.map(({ link, entity }) => (
+                                                                            <SortableUnitCard
+                                                                                key={link.id}
+                                                                                link={link}
+                                                                                entity={entity}
+                                                                                theme={col.theme}
+                                                                                isEditMode={isAdmin && isEditMode}
+                                                                                isBusy={busyLinkKey === link.id}
+                                                                                onNavigate={onClose}
+                                                                                onRemove={() => handleRemoveLink(link.id)}
                                                                             />
-                                                                        </Link>
-                                                                        {isAdmin && isEditMode && (
-                                                                            <button
-                                                                                type="button"
-                                                                                onClick={() => handleRemoveLink(link.id)}
-                                                                                disabled={busyLinkKey === link.id}
-                                                                                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-stone-400 hover:text-rose-500 hover:bg-rose-50 transition-colors"
-                                                                                title="从此主题移除"
-                                                                            >
-                                                                                <X size={12} />
-                                                                            </button>
-                                                                        )}
-                                                                    </div>
-                                                                ))
+                                                                        ))}
+                                                                    </SortableContext>
+                                                                </DndContext>
                                                             )}
                                                         </div>
                                                     </div>

@@ -164,3 +164,14 @@ export async function removePrismTopicLink(linkId: string) {
     const { error } = await supabase.from('prism_topic_links').delete().eq('id', linkId);
     if (error) throw error;
 }
+
+export async function reorderPrismTopicLinks(orderedLinkIds: string[]) {
+    if (orderedLinkIds.length === 0) return;
+    const results = await Promise.all(
+        orderedLinkIds.map((id, index) =>
+            supabase.from('prism_topic_links').update({ sort_order: index }).eq('id', id)
+        )
+    );
+    const failed = results.find((res) => res.error);
+    if (failed?.error) throw failed.error;
+}

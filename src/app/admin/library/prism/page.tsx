@@ -105,7 +105,7 @@ export default function PrismAdminPage() {
                         className="h-10 gap-2 px-3.5 rounded-xl border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:bg-zinc-800 hover:text-white transition-all font-medium text-xs shadow-xs"
                         onClick={() => setConfirmDialogOpen(true)}
                         disabled={isExportingAll}
-                        title="一键导出论文库、课程笔记、语言工具三大体系的完整总备份"
+                        title="一键导出论文库、课程笔记、语言工具及主题聚合矩阵的完整总备份"
                     >
                         {isExportingAll ? (
                             <>
@@ -131,7 +131,7 @@ export default function PrismAdminPage() {
                             导出认知棱镜全库归档
                         </DialogTitle>
                         <DialogDescription className="text-zinc-400 pt-2 text-xs leading-relaxed">
-                            即将对认知棱镜下的「论文库」、「课程笔记」与「语言与工具」三大体系进行全量打包，生成包含独立 Markdown 手册与系统 JSON 数据的完整归档包。
+                            即将对认知棱镜下的「论文库」、「课程笔记」、「语言与工具」及「主题聚合」进行全量打包，生成包含独立 Markdown 手册与系统 JSON 数据的完整归档包。
                         </DialogDescription>
                     </DialogHeader>
 
