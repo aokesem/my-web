@@ -2,6 +2,23 @@
 
 import React, { useState, useMemo } from 'react';
 import { ChevronLeft, ChevronDown, ChevronRight, Plus, GripVertical, BookOpen, FileText, Hash, List, Loader2, BookText, Pencil, Trash2, Sigma } from 'lucide-react';
+import {
+    DndContext,
+    closestCenter,
+    PointerSensor,
+    KeyboardSensor,
+    useSensor,
+    useSensors,
+    type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+    arrayMove,
+    SortableContext,
+    sortableKeyboardCoordinates,
+    verticalListSortingStrategy,
+    useSortable,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import type { Course, CourseChapter, CourseFormula } from '../../types';
 import { CHAPTER_ID_FORMULA_OVERVIEW } from '../page';
 
@@ -20,12 +37,14 @@ interface CourseSidebarProps {
     noteHeadings: { level: number; text: string; id: string }[];
     isLoadingCourses: boolean;
     isLoadingChapters: boolean;
+    isAdmin: boolean;
     onSelectCourse: (courseId: string) => void;
     onSelectChapter: (chapterId: string) => void;
     onCreateChapter: () => void;
     onDeselectCourse: () => void;
     onRenameChapter: (chapterId: string, currentTitle: string) => void;
     onDeleteChapter: (chapterId: string) => void;
+    onReorderCourses: (orderedCourses: Course[]) => Promise<void>;
 }
 
 // ============================================================
@@ -43,6 +62,77 @@ const COLOR_MAP: Record<string, { bg: string; text: string; dot: string; border:
 };
 
 // ============================================================
+// SORTABLE COURSE ITEM
+// ============================================================
+
+interface SortableCourseItemProps {
+    course: Course;
+    index: number;
+    isSelected: boolean;
+    isAdmin: boolean;
+    onSelect: () => void;
+}
+
+function SortableCourseItem({
+    course,
+    index,
+    isSelected,
+    isAdmin,
+    onSelect,
+}: SortableCourseItemProps) {
+    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+        id: course.id,
+        disabled: !isAdmin,
+    });
+
+    const style: React.CSSProperties = {
+        transform: CSS.Transform.toString(transform),
+        transition,
+    };
+
+    return (
+        <button
+            ref={setNodeRef}
+            style={style}
+            type="button"
+            onClick={onSelect}
+            {...(isAdmin ? attributes : {})}
+            {...(isAdmin ? listeners : {})}
+            className={`w-full text-left px-3 py-3 rounded-xl transition-all group flex items-start gap-3 ${
+                isDragging
+                    ? 'relative z-20 bg-white shadow-md ring-1 ring-violet-200/80 opacity-95 cursor-grabbing'
+                    : `hover:bg-stone-50 ${isSelected ? 'bg-stone-50 ring-1 ring-stone-200' : ''} ${isAdmin ? 'touch-none cursor-pointer' : ''}`
+            }`}
+        >
+            <span className="text-[15px] font-mono font-bold text-stone-400 group-hover:text-violet-500 shrink-0 w-7 pt-1 transition-colors">
+                {String(index + 1).padStart(2, '0')}
+            </span>
+            <div className="flex-1 min-w-0">
+                <div className="text-[20px] font-bold text-stone-700 group-hover:text-stone-900 truncate">
+                    {course.name}
+                </div>
+                {course.name_en && (
+                    <div className="text-[12px] font-mono text-stone-400 mt-0.5 truncate">
+                        {course.name_en}
+                    </div>
+                )}
+                {course.description && (
+                    <div className="text-[11px] text-stone-400 mt-1 line-clamp-2 leading-snug">
+                        {course.description}
+                    </div>
+                )}
+            </div>
+            {isAdmin && (
+                <GripVertical
+                    size={14}
+                    className="text-stone-300 opacity-0 group-hover:opacity-100 transition-opacity shrink-0 mt-1.5"
+                />
+            )}
+        </button>
+    );
+}
+
+// ============================================================
 // COMPONENT
 // ============================================================
 
@@ -55,16 +145,33 @@ export function CourseSidebar({
     noteHeadings,
     isLoadingCourses,
     isLoadingChapters,
+    isAdmin,
     onSelectCourse,
     onSelectChapter,
     onCreateChapter,
     onDeselectCourse,
     onRenameChapter,
     onDeleteChapter,
+    onReorderCourses,
 }: CourseSidebarProps) {
 
     const [headingsCollapsed, setHeadingsCollapsed] = useState(false);
     const [formulasCollapsed, setFormulasCollapsed] = useState(false);
+
+    const sensors = useSensors(
+        useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+        useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+    );
+
+    const handleCourseDragEnd = (event: DragEndEvent) => {
+        const { active, over } = event;
+        if (!over || active.id === over.id) return;
+        const oldIndex = courses.findIndex((c) => c.id === String(active.id));
+        const newIndex = courses.findIndex((c) => c.id === String(over.id));
+        if (oldIndex === -1 || newIndex === -1) return;
+        const ordered = arrayMove(courses, oldIndex, newIndex);
+        onReorderCourses(ordered);
+    };
 
     // Compute formulas for the selected chapter
     const currentChapterFormulas = useMemo(() => {
@@ -192,38 +299,29 @@ export function CourseSidebar({
                             <p className="text-[10px] text-stone-300">在 Admin 后台添加课程</p>
                         </div>
                     ) : (
-                        <div className="space-y-1.5">
-                            {courses.map(course => {
-                                const colors = COLOR_MAP[course.color || 'stone'] || COLOR_MAP.stone;
-                                return (
-                                    <button
-                                        key={course.id}
-                                        onClick={() => onSelectCourse(course.id)}
-                                        className={`w-full text-left px-3 py-3 rounded-xl hover:bg-stone-50 transition-all group flex items-start gap-3 ${selectedCourseId === course.id ? 'bg-stone-50 ring-1 ring-stone-200' : ''
-                                            }`}
-                                    >
-                                        <span className="text-lg mt-3 w-6 flex justify-center">
-                                            {course.icon ? course.icon : <BookText size={24} className="text-stone-400" />}
-                                        </span>
-                                        <div className="flex-1 min-w-0">
-                                            <div className="text-[20px] font-bold text-stone-700 group-hover:text-stone-900 truncate">
-                                                {course.name}
-                                            </div>
-                                            {course.name_en && (
-                                                <div className="text-[12px] font-mono text-stone-400 mt-0.5 truncate">
-                                                    {course.name_en}
-                                                </div>
-                                            )}
-                                            {course.description && (
-                                                <div className="text-[11px] text-stone-400 mt-1 line-clamp-2 leading-snug">
-                                                    {course.description}
-                                                </div>
-                                            )}
-                                        </div>
-                                    </button>
-                                );
-                            })}
-                        </div>
+                        <DndContext
+                            sensors={sensors}
+                            collisionDetection={closestCenter}
+                            onDragEnd={handleCourseDragEnd}
+                        >
+                            <SortableContext
+                                items={courses.map((c) => c.id)}
+                                strategy={verticalListSortingStrategy}
+                            >
+                                <div className="space-y-1.5">
+                                    {courses.map((course, idx) => (
+                                        <SortableCourseItem
+                                            key={course.id}
+                                            course={course}
+                                            index={idx}
+                                            isSelected={selectedCourseId === course.id}
+                                            isAdmin={isAdmin}
+                                            onSelect={() => onSelectCourse(course.id)}
+                                        />
+                                    ))}
+                                </div>
+                            </SortableContext>
+                        </DndContext>
                     )
                 )}
 

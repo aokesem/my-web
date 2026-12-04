@@ -15,6 +15,7 @@ import { MathExtension } from '@aarkue/tiptap-math-extension';
 import { supabase } from '@/lib/supabaseClient';
 import { compressImage } from '@/lib/imageUtils';
 import { syncHeadingIdsInElement } from '@/lib/headingIndex';
+import { shouldParseClipboardAsMarkdown, markdownToTiptapNodes } from '@/lib/markdownToTiptap';
 import { common, createLowlight } from 'lowlight';
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight';
 import { TableBubbleMenu } from './table-bubble-menu';
@@ -369,22 +370,45 @@ export const BlockEditor = forwardRef<BlockEditorRef, BlockEditorProps>(({
                 return false;
             },
             handlePaste: (view, event) => {
-                const items = event.clipboardData?.items;
-                if (!items) return false;
-                for (let i = 0; i < items.length; i++) {
-                    if (items[i].type.indexOf('image') !== -1) {
-                        const file = items[i].getAsFile();
-                        if (file) {
-                            event.preventDefault();
-                            uploadImage(file).then(url => {
-                                if (url && editor) {
-                                    editor.chain().focus().setImage({ src: url }).run();
-                                }
-                            });
-                            return true;
+                const clipboardData = event.clipboardData;
+                if (!clipboardData) return false;
+
+                const items = clipboardData.items;
+                if (items) {
+                    for (let i = 0; i < items.length; i++) {
+                        if (items[i].type.indexOf('image') !== -1) {
+                            const file = items[i].getAsFile();
+                            if (file) {
+                                event.preventDefault();
+                                uploadImage(file).then(url => {
+                                    if (url && editor) {
+                                        editor.chain().focus().setImage({ src: url }).run();
+                                    }
+                                });
+                                return true;
+                            }
                         }
                     }
                 }
+
+                if (!editor || !editor.isEditable) return false;
+
+                // 光标位于代码块内部时保持原生纯文本粘贴，避免破坏代码内容
+                if (view.state.selection.$from.parent.type.name === 'codeBlock') {
+                    return false;
+                }
+
+                const plainText = clipboardData.getData('text/plain') || '';
+                const htmlText = clipboardData.getData('text/html') || '';
+                if (plainText && shouldParseClipboardAsMarkdown(plainText, htmlText)) {
+                    const nodes = markdownToTiptapNodes(plainText);
+                    if (nodes.length > 0) {
+                        event.preventDefault();
+                        editor.chain().focus().insertContent(nodes).run();
+                        return true;
+                    }
+                }
+
                 return false;
             },
         },

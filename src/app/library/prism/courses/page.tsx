@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { supabase } from '@/lib/supabaseClient';
 import { toast } from 'sonner';
 import { useCourses, useCourseChapters, useChapterContent, useCourseFormulas, useCourseSearchChapters } from '../hooks/usePrismData';
-import type { CourseFormula } from '../types';
+import type { Course, CourseFormula } from '../types';
 import { indexHeadingsFromNotes } from '@/lib/headingIndex';
 
 import { CourseSidebar } from './components/CourseSidebar';
@@ -22,6 +22,13 @@ export default function CoursesPage() {
     const [selectedChapterId, setSelectedChapterId] = useState<string | null>(null);
     const [courseSearchDraft, setCourseSearchDraft] = useState('');
     const [courseSearchQuery, setCourseSearchQuery] = useState('');
+    const [isAdmin, setIsAdmin] = useState(false);
+
+    useEffect(() => {
+        supabase.auth.getSession().then(({ data: { session } }) => {
+            setIsAdmin(!!session);
+        });
+    }, []);
 
     useEffect(() => {
         if (typeof window === 'undefined') return;
@@ -275,6 +282,31 @@ export default function CoursesPage() {
         }
     }, [mutateFormulas]);
 
+    const handleReorderCourses = useCallback(async (orderedCourses: Course[]) => {
+        const nextCourses = orderedCourses.map((course, idx) => ({
+            ...course,
+            sort_order: idx,
+        }));
+        await mutateCourses(nextCourses, { revalidate: false });
+
+        try {
+            const results = await Promise.all(
+                nextCourses.map((course) =>
+                    supabase
+                        .from('prism_courses')
+                        .update({ sort_order: course.sort_order })
+                        .eq('id', course.id)
+                )
+            );
+            const failed = results.find((res) => res.error);
+            if (failed?.error) throw failed.error;
+        } catch (e) {
+            toast.error('课程排序保存失败');
+            console.error(e);
+            await mutateCourses();
+        }
+    }, [mutateCourses]);
+
     // ============================================================
     // RENDER
     // ============================================================
@@ -291,12 +323,14 @@ export default function CoursesPage() {
                 noteHeadings={noteHeadings}
                 isLoadingCourses={isLoadingCourses}
                 isLoadingChapters={isLoadingChapters}
+                isAdmin={isAdmin}
                 onSelectCourse={handleSelectCourse}
                 onSelectChapter={handleSelectChapter}
                 onCreateChapter={handleCreateChapter}
                 onDeselectCourse={handleDeselectCourse}
                 onRenameChapter={handleRenameChapter}
                 onDeleteChapter={handleDeleteChapterFromSidebar}
+                onReorderCourses={handleReorderCourses}
             />
 
             {/* Right side container */}
